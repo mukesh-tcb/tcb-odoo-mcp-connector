@@ -17,6 +17,3 @@ venv/
 .DS_Store
 .vscode/
 .idea/
-
-# test + release artifacts (kept local / attached to releases)
-TCB_Odoo_Connector_Test_Cases.xlsx
