@@ -176,7 +176,7 @@ def post_message(model: str, record_id: int, body: str, subject: str | None = No
 
 @mcp.tool()
 def register_payment(invoice_id: int, amount: float | None = None, journal_id: int | None = None,
-                     payment_date: str | None = None) -> dict:
+                     payment_date: str | None = None, memo: str | None = None) -> dict:
     """Register a payment on a posted invoice (account.move) using Odoo's payment register wizard.
     Leave amount empty to pay the full residual."""
     _require_writes()
@@ -188,6 +188,13 @@ def register_payment(invoice_id: int, amount: float | None = None, journal_id: i
         vals["journal_id"] = journal_id
     if payment_date:
         vals["payment_date"] = payment_date
+    # some Odoo setups make the memo (communication) field required; default it from the invoice
+    if memo:
+        vals["communication"] = memo
+    else:
+        inv = odoo.execute("account.move", "read", [[invoice_id], ["name", "payment_reference"]])
+        if inv:
+            vals["communication"] = inv[0].get("payment_reference") or inv[0].get("name") or "Payment"
     wiz_id = odoo.execute("account.payment.register", "create", [vals], {"context": ctx})
     odoo.execute("account.payment.register", "action_create_payments", [[wiz_id]], {"context": ctx})
     return {"invoice_id": invoice_id, "status": "payment registered"}
