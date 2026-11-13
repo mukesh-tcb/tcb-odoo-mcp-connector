@@ -15,15 +15,21 @@ Read tools (always on):
 - `list_models` - list available Odoo models
 - `get_model_fields` - fields of a model with type and label
 - `search_records` - search any model with a filter
-- `read_record` - read one record by id
+- `get_record` - read one record by id
 - `count_records` - count records matching a filter
 - `aggregate_records` - group and sum, like SQL GROUP BY
+- `find_skill` / `get_skill` - built-in recipes for common questions
 
 Write tools (off by default, enable with `TCB_ODOO_ALLOW_WRITES=1`):
 
-- `create_record` - create a record
-- `update_record` - update a record
+- `create_record` / `create_records` - create one or many records
+- `update_record` / `update_records` - update one or many records
+- `delete_record` / `delete_records` - delete one or many records
 - `execute_method` - call a public model method, for example posting an invoice
+- `import_records` - bulk import rows (idempotent with external ids)
+- `set_binary_field` - write a base64 value into a binary field
+- `post_message` - post a message in a record's chatter
+- `register_payment` - register a payment on a posted invoice
 
 ## Requirements
 
@@ -33,8 +39,16 @@ Write tools (off by default, enable with `TCB_ODOO_ALLOW_WRITES=1`):
 
 ## Install
 
+Install directly with pip (no manual clone needed):
+
 ```bash
-git clone <this-repo-url>
+pip install git+https://github.com/mukesh-tcb/tcb-odoo-mcp-connector.git
+```
+
+Or clone and install from source:
+
+```bash
+git clone https://github.com/mukesh-tcb/tcb-odoo-mcp-connector.git
 cd tcb-odoo-mcp-connector
 python3 -m venv .venv
 source .venv/bin/activate

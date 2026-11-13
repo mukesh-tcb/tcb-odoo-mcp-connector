@@ -3,6 +3,7 @@ from mcp.server.fastmcp import FastMCP
 from . import __version__
 from .config import Config
 from .odoo_client import OdooClient
+from .skills import SKILLS, find as find_skills, get as get_skill_entry
 
 config = Config()
 config.validate()
@@ -14,7 +15,7 @@ mcp = FastMCP("TCB Odoo Connector")
 def _require_writes():
     if not config.allow_writes:
         raise RuntimeError(
-            "Writes are disabled. Set TCB_ODOO_ALLOW_WRITES=1 to allow create/update/method calls."
+            "Writes are disabled. Set TCB_ODOO_ALLOW_WRITES=1 to allow create/update/delete/method calls."
         )
 
 
@@ -69,7 +70,7 @@ def search_records(model: str, domain: list | None = None, fields: list | None =
 
 
 @mcp.tool()
-def read_record(model: str, record_id: int, fields: list | None = None) -> dict:
+def get_record(model: str, record_id: int, fields: list | None = None) -> dict:
     """Read a single record by id."""
     rows = odoo.execute(model, "read", [[record_id]], {"fields": fields or []})
     return rows[0] if rows else {}
@@ -88,29 +89,119 @@ def aggregate_records(model: str, domain: list | None = None, fields: list | Non
     return odoo.execute(model, "read_group", [domain or [], fields or [], group_by or []])
 
 
-# ---------- write (disabled unless TCB_ODOO_ALLOW_WRITES=1) ----------
+# ---------- write (require TCB_ODOO_ALLOW_WRITES=1) ----------
 
 @mcp.tool()
 def create_record(model: str, values: dict) -> int:
-    """Create a record and return its id. Requires writes enabled."""
+    """Create one record and return its id."""
     _require_writes()
     return odoo.execute(model, "create", [values])
 
 
 @mcp.tool()
+def create_records(model: str, values_list: list) -> list:
+    """Create many records at once. values_list is a list of value dicts."""
+    _require_writes()
+    return odoo.execute(model, "create", [values_list])
+
+
+@mcp.tool()
 def update_record(model: str, record_id: int, values: dict) -> bool:
-    """Update a record. Requires writes enabled."""
+    """Update one record."""
     _require_writes()
     odoo.execute(model, "write", [[record_id], values])
     return True
 
 
 @mcp.tool()
+def update_records(model: str, record_ids: list, values: dict) -> bool:
+    """Update many records with the same values."""
+    _require_writes()
+    odoo.execute(model, "write", [record_ids, values])
+    return True
+
+
+@mcp.tool()
+def delete_record(model: str, record_id: int) -> bool:
+    """Delete one record."""
+    _require_writes()
+    odoo.execute(model, "unlink", [[record_id]])
+    return True
+
+
+@mcp.tool()
+def delete_records(model: str, record_ids: list) -> bool:
+    """Delete many records."""
+    _require_writes()
+    odoo.execute(model, "unlink", [record_ids])
+    return True
+
+
+@mcp.tool()
 def execute_method(model: str, method: str, ids: list | None = None, kwargs: dict | None = None):
     """Call a public model method such as action_post or action_confirm.
-    Requires writes enabled. Private methods (leading underscore) are not allowed."""
+    Private methods (leading underscore) are not allowed."""
     _require_writes()
     if method.startswith("_"):
         raise ValueError("Private methods cannot be called.")
     args = [ids] if ids else []
     return odoo.execute(model, method, args, kwargs or {})
+
+
+@mcp.tool()
+def import_records(model: str, fields: list, data: list) -> dict:
+    """Bulk import rows with Odoo's loader. fields is the column names, data is the rows.
+    Include an 'id' column with external ids to make it idempotent (re-running updates, not duplicates)."""
+    _require_writes()
+    return odoo.execute(model, "load", [fields, data])
+
+
+@mcp.tool()
+def set_binary_field(model: str, record_id: int, field: str, base64_value: str) -> bool:
+    """Write a base64-encoded value into a binary field (for example an attachment or image)."""
+    _require_writes()
+    odoo.execute(model, "write", [[record_id], {field: base64_value}])
+    return True
+
+
+@mcp.tool()
+def post_message(model: str, record_id: int, body: str, subject: str | None = None) -> int:
+    """Post a message in a record's chatter."""
+    _require_writes()
+    kwargs = {"body": body}
+    if subject:
+        kwargs["subject"] = subject
+    return odoo.execute(model, "message_post", [[record_id]], kwargs)
+
+
+@mcp.tool()
+def register_payment(invoice_id: int, amount: float | None = None, journal_id: int | None = None,
+                     payment_date: str | None = None) -> dict:
+    """Register a payment on a posted invoice (account.move) using Odoo's payment register wizard.
+    Leave amount empty to pay the full residual."""
+    _require_writes()
+    ctx = {"active_model": "account.move", "active_ids": [invoice_id]}
+    vals = {}
+    if amount is not None:
+        vals["amount"] = amount
+    if journal_id:
+        vals["journal_id"] = journal_id
+    if payment_date:
+        vals["payment_date"] = payment_date
+    wiz_id = odoo.execute("account.payment.register", "create", [vals], {"context": ctx})
+    odoo.execute("account.payment.register", "action_create_payments", [[wiz_id]], {"context": ctx})
+    return {"invoice_id": invoice_id, "status": "payment registered"}
+
+
+# ---------- skills (built-in query recipes, our own) ----------
+
+@mcp.tool()
+def find_skill(query: str = "") -> list:
+    """Find built-in recipes for common Odoo questions. Returns matching skill names and summaries."""
+    return find_skills(query)
+
+
+@mcp.tool()
+def get_skill(name: str) -> dict:
+    """Get one built-in recipe by name: the model, domain and fields to use for a common question."""
+    return get_skill_entry(name)

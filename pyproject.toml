@@ -1,6 +1,6 @@
 [project]
 name = "tcb-odoo-mcp-connector"
-version = "1.0.0"
+version = "1.1.0"
 description = "TCB Odoo Connector - connect AI assistants to Odoo ERP over the Model Context Protocol"
 readme = "README.md"
 requires-python = ">=3.10"
