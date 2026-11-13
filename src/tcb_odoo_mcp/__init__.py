@@ -1,0 +1,3 @@
+"""TCB Odoo Connector - an MCP server for Odoo ERP."""
+
+__version__ = "1.0.0"
