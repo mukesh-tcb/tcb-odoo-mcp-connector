@@ -29,7 +29,11 @@ class OdooClient:
         req = urllib.request.Request(
             self.url + "/jsonrpc",
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                # a normal User-Agent; some WAFs (e.g. Cloudflare) block the default urllib one
+                "User-Agent": "Mozilla/5.0 (compatible; TCB-Odoo-Connector)",
+            },
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
             body = json.loads(resp.read().decode())
