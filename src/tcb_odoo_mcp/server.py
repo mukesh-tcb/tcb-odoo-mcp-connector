@@ -1,19 +1,47 @@
+import os
+
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from . import __version__
-from .config import Config
-from .odoo_client import OdooClient
+from .credentials import current_conn, get_odoo, writes_allowed
 from .skills import SKILLS, find as find_skills, get as get_skill_entry
 
-config = Config()
-config.validate()
-odoo = OdooClient(config.url, config.db, config.username, config.password, config.api_key)
 
-mcp = FastMCP("TCB Odoo Connector")
+def _transport_security() -> TransportSecuritySettings | None:
+    """Host/Origin allow-list for the remote HTTP (streamable) transport.
+
+    The MCP SDK rejects unknown Host headers with 421 (DNS-rebinding
+    protection). Behind a reverse proxy the Host is the public domain, so the
+    hosts we serve must be declared. Configure with ``TCB_MCP_ALLOWED_HOSTS``
+    (comma-separated domains). A single ``*`` turns the Host check off (only
+    behind a trusted proxy that authenticates every request). Unset keeps the
+    SDK default (localhost only), so local/stdio runs are unchanged.
+    """
+    raw = os.getenv("TCB_MCP_ALLOWED_HOSTS", "").strip()
+    if not raw:
+        return None
+    if raw == "*":
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    hosts: list[str] = []
+    origins: list[str] = []
+    for host in (part.strip() for part in raw.split(",")):
+        if not host:
+            continue
+        hosts += [host, f"{host}:*"]
+        origins += [f"https://{host}", f"https://{host}:*"]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    )
+
+
+mcp = FastMCP("TCB Odoo Connector", transport_security=_transport_security())
 
 
 def _require_writes():
-    if not config.allow_writes:
+    if not writes_allowed():
         raise RuntimeError(
             "Writes are disabled. Set TCB_ODOO_ALLOW_WRITES=1 to allow create/update/delete/method calls."
         )
@@ -24,13 +52,14 @@ def _require_writes():
 @mcp.tool()
 def server_info() -> dict:
     """Connection status and Odoo version."""
+    conn = current_conn()
     return {
         "connector": "TCB Odoo Connector",
         "connector_version": __version__,
-        "odoo_url": config.url,
-        "odoo_db": config.db,
-        "odoo_version": odoo.version().get("server_version"),
-        "writes_enabled": config.allow_writes,
+        "odoo_url": conn.url,
+        "odoo_db": conn.db,
+        "odoo_version": get_odoo().version().get("server_version"),
+        "writes_enabled": conn.allow_writes,
     }
 
 
@@ -42,7 +71,7 @@ def list_models(name_filter: str = "") -> list:
     domain = []
     if name_filter:
         domain = ["|", ("model", "ilike", name_filter), ("name", "ilike", name_filter)]
-    return odoo.execute(
+    return get_odoo().execute(
         "ir.model", "search_read", [domain],
         {"fields": ["model", "name"], "limit": 200, "order": "model"},
     )
@@ -51,7 +80,7 @@ def list_models(name_filter: str = "") -> list:
 @mcp.tool()
 def get_model_fields(model: str) -> dict:
     """Fields of a model with type, label, required and readonly flags."""
-    return odoo.execute(
+    return get_odoo().execute(
         model, "fields_get", [],
         {"attributes": ["string", "type", "required", "readonly"]},
     )
@@ -66,27 +95,27 @@ def search_records(model: str, domain: list | None = None, fields: list | None =
     kwargs = {"fields": fields or [], "limit": limit, "offset": offset}
     if order:
         kwargs["order"] = order
-    return odoo.execute(model, "search_read", [domain or []], kwargs)
+    return get_odoo().execute(model, "search_read", [domain or []], kwargs)
 
 
 @mcp.tool()
 def get_record(model: str, record_id: int, fields: list | None = None) -> dict:
     """Read a single record by id."""
-    rows = odoo.execute(model, "read", [[record_id]], {"fields": fields or []})
+    rows = get_odoo().execute(model, "read", [[record_id]], {"fields": fields or []})
     return rows[0] if rows else {}
 
 
 @mcp.tool()
 def count_records(model: str, domain: list | None = None) -> int:
     """Count records matching a domain."""
-    return odoo.execute(model, "search_count", [domain or []])
+    return get_odoo().execute(model, "search_count", [domain or []])
 
 
 @mcp.tool()
 def aggregate_records(model: str, domain: list | None = None, fields: list | None = None,
                       group_by: list | None = None) -> list:
     """Group and sum records, like SQL GROUP BY. fields example: ["amount_total:sum"]."""
-    return odoo.execute(model, "read_group", [domain or [], fields or [], group_by or []])
+    return get_odoo().execute(model, "read_group", [domain or [], fields or [], group_by or []])
 
 
 # ---------- write (require TCB_ODOO_ALLOW_WRITES=1) ----------
@@ -95,21 +124,21 @@ def aggregate_records(model: str, domain: list | None = None, fields: list | Non
 def create_record(model: str, values: dict) -> int:
     """Create one record and return its id."""
     _require_writes()
-    return odoo.execute(model, "create", [values])
+    return get_odoo().execute(model, "create", [values])
 
 
 @mcp.tool()
 def create_records(model: str, values_list: list) -> list:
     """Create many records at once. values_list is a list of value dicts."""
     _require_writes()
-    return odoo.execute(model, "create", [values_list])
+    return get_odoo().execute(model, "create", [values_list])
 
 
 @mcp.tool()
 def update_record(model: str, record_id: int, values: dict) -> bool:
     """Update one record."""
     _require_writes()
-    odoo.execute(model, "write", [[record_id], values])
+    get_odoo().execute(model, "write", [[record_id], values])
     return True
 
 
@@ -117,7 +146,7 @@ def update_record(model: str, record_id: int, values: dict) -> bool:
 def update_records(model: str, record_ids: list, values: dict) -> bool:
     """Update many records with the same values."""
     _require_writes()
-    odoo.execute(model, "write", [record_ids, values])
+    get_odoo().execute(model, "write", [record_ids, values])
     return True
 
 
@@ -125,7 +154,7 @@ def update_records(model: str, record_ids: list, values: dict) -> bool:
 def delete_record(model: str, record_id: int) -> bool:
     """Delete one record."""
     _require_writes()
-    odoo.execute(model, "unlink", [[record_id]])
+    get_odoo().execute(model, "unlink", [[record_id]])
     return True
 
 
@@ -133,7 +162,7 @@ def delete_record(model: str, record_id: int) -> bool:
 def delete_records(model: str, record_ids: list) -> bool:
     """Delete many records."""
     _require_writes()
-    odoo.execute(model, "unlink", [record_ids])
+    get_odoo().execute(model, "unlink", [record_ids])
     return True
 
 
@@ -145,7 +174,7 @@ def execute_method(model: str, method: str, ids: list | None = None, kwargs: dic
     if method.startswith("_"):
         raise ValueError("Private methods cannot be called.")
     args = [ids] if ids else []
-    return odoo.execute(model, method, args, kwargs or {})
+    return get_odoo().execute(model, method, args, kwargs or {})
 
 
 @mcp.tool()
@@ -153,14 +182,14 @@ def import_records(model: str, fields: list, data: list) -> dict:
     """Bulk import rows with Odoo's loader. fields is the column names, data is the rows.
     Include an 'id' column with external ids to make it idempotent (re-running updates, not duplicates)."""
     _require_writes()
-    return odoo.execute(model, "load", [fields, data])
+    return get_odoo().execute(model, "load", [fields, data])
 
 
 @mcp.tool()
 def set_binary_field(model: str, record_id: int, field: str, base64_value: str) -> bool:
     """Write a base64-encoded value into a binary field (for example an attachment or image)."""
     _require_writes()
-    odoo.execute(model, "write", [[record_id], {field: base64_value}])
+    get_odoo().execute(model, "write", [[record_id], {field: base64_value}])
     return True
 
 
@@ -171,7 +200,7 @@ def post_message(model: str, record_id: int, body: str, subject: str | None = No
     kwargs = {"body": body}
     if subject:
         kwargs["subject"] = subject
-    return odoo.execute(model, "message_post", [[record_id]], kwargs)
+    return get_odoo().execute(model, "message_post", [[record_id]], kwargs)
 
 
 @mcp.tool()
@@ -192,11 +221,11 @@ def register_payment(invoice_id: int, amount: float | None = None, journal_id: i
     if memo:
         vals["communication"] = memo
     else:
-        inv = odoo.execute("account.move", "read", [[invoice_id], ["name", "payment_reference"]])
+        inv = get_odoo().execute("account.move", "read", [[invoice_id], ["name", "payment_reference"]])
         if inv:
             vals["communication"] = inv[0].get("payment_reference") or inv[0].get("name") or "Payment"
-    wiz_id = odoo.execute("account.payment.register", "create", [vals], {"context": ctx})
-    odoo.execute("account.payment.register", "action_create_payments", [[wiz_id]], {"context": ctx})
+    wiz_id = get_odoo().execute("account.payment.register", "create", [vals], {"context": ctx})
+    get_odoo().execute("account.payment.register", "action_create_payments", [[wiz_id]], {"context": ctx})
     return {"invoice_id": invoice_id, "status": "payment registered"}
 
 
