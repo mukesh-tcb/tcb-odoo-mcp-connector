@@ -46,6 +46,42 @@ def _check_csrf(request: Request, form) -> bool:
     return bool(expected) and secrets.compare_digest(str(expected), str(got))
 
 
+# Eye icon shown on password fields; clicking it toggles the value's visibility.
+_EYE_SVG = (
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 '
+    '11 7-4 7-11 7-11-7-11-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>'
+)
+
+# Client-side only: flips the input type and swaps the icon. No value is sent anywhere.
+_PW_SCRIPT = (
+    "<script>"
+    "var _EYE='" + _EYE_SVG + "';"
+    'var _EYEOFF=\'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 '
+    '20C5 20 1 12 1 12a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 '
+    '11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>'
+    '<line x1="1" y1="1" x2="23" y2="23"></line></svg>\';'
+    "function tgPw(b){var p=b.parentNode.querySelector('input');"
+    "var sh=p.type==='password';p.type=sh?'text':'password';"
+    "b.innerHTML=sh?_EYEOFF:_EYE;"
+    "b.setAttribute('aria-label',sh?'Hide password':'Show password');}"
+    "</script>"
+)
+
+
+def _password_input(extra_attrs: str = "") -> str:
+    """A password field with a show/hide eye button."""
+    extra = (" " + extra_attrs) if extra_attrs else ""
+    return (
+        '<div class="pw-wrap">'
+        f'<input name="password" type="password" required{extra}>'
+        '<button type="button" class="eye" aria-label="Show password" '
+        f'onclick="tgPw(this)">{_EYE_SVG}</button>'
+        "</div>"
+    )
+
+
 def _page(title: str, body: str) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -59,7 +95,9 @@ def _page(title: str, body: str) -> str:
  .ok{{background:#f0fdf4;color:#166534;padding:.6rem;border-radius:6px}}
  .card{{border:1px solid #e5e7eb;border-radius:10px;padding:1rem;margin:1rem 0}}
  a{{color:#4f46e5}} code{{background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}}
-</style></head><body>{body}</body></html>"""
+ .pw-wrap{{position:relative}} .pw-wrap input{{padding-right:2.6rem}}
+ .pw-wrap .eye{{position:absolute;right:.5rem;top:50%;transform:translateY(-50%);margin:0;padding:.1rem .35rem;background:none;border:0;color:#6b7280;cursor:pointer;line-height:0}}
+</style></head><body>{body}{_PW_SCRIPT}</body></html>"""
 
 
 def _current_user(request: Request):
@@ -120,7 +158,7 @@ async def signup(request: Request):
  <input type="hidden" name="csrf" value="{_csrf(request)}">
  <label>Email</label><input name="email" type="email" required autofocus>
  <label>Password <span class="muted">(min {MIN_PASSWORD_LEN} characters)</span></label>
- <input name="password" type="password" required minlength="{MIN_PASSWORD_LEN}">
+ {_password_input(f'minlength="{MIN_PASSWORD_LEN}"')}
  <button type="submit">Sign up</button>
 </form>
 <p class="muted">Already have an account? <a href="/login">Log in</a></p>"""
@@ -154,7 +192,7 @@ async def login(request: Request):
  <input type="hidden" name="csrf" value="{_csrf(request)}">
  <input type="hidden" name="next" value="{_attr(nxt)}">
  <label>Email</label><input name="email" type="email" required autofocus>
- <label>Password</label><input name="password" type="password" required>
+ <label>Password</label>{_password_input()}
  <button type="submit">Log in</button>
 </form>
 <p class="muted">No account? <a href="/signup">Sign up</a></p>"""
