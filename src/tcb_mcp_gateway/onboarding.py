@@ -16,6 +16,7 @@ Security notes:
 """
 
 import secrets
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
@@ -97,6 +98,10 @@ def _page(title: str, body: str) -> str:
  a{{color:#4f46e5}} code{{background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}}
  .pw-wrap{{position:relative}} .pw-wrap input{{padding-right:2.6rem}}
  .pw-wrap .eye{{position:absolute;right:.5rem;top:50%;transform:translateY(-50%);margin:0;padding:.1rem .35rem;background:none;border:0;color:#6b7280;cursor:pointer;line-height:0}}
+ .actions{{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.6rem}}
+ .actions form{{margin:0}}
+ button.mini{{margin:0;padding:.3rem .6rem;font-size:.8rem;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe}}
+ button.mini.danger{{background:#fef2f2;color:#991b1b;border-color:#fecaca}}
 </style></head><body>{body}{_PW_SCRIPT}</body></html>"""
 
 
@@ -204,58 +209,120 @@ async def logout(request: Request):
     return RedirectResponse("/login", status_code=302)
 
 
-async def dashboard(request: Request):
-    user = _current_user(request)
-    if user is None:
-        return RedirectResponse("/login", status_code=302)
+def _conn_card(request: Request, cv) -> str:
+    """One connection as a card with its per-instance actions."""
+    csrf = _csrf(request)
+    default_badge = (
+        ' <span style="background:#ecfdf5;color:#065f46;font-size:.72rem;'
+        'padding:.1rem .4rem;border-radius:5px;vertical-align:middle">DEFAULT</span>'
+        if cv.is_default else ""
+    )
+    status = "enabled" if cv.is_enabled else "disabled"
+    writes = "ON" if cv.allow_writes else "off (read-only)"
 
-    from .models import OdooConnection
+    actions = []
+    if not cv.is_default and cv.is_enabled:
+        actions.append(
+            f'<form method="post" action="/connections/set-default" style="display:inline">'
+            f'<input type="hidden" name="csrf" value="{csrf}">'
+            f'<input type="hidden" name="conn_id" value="{_attr(cv.id)}">'
+            f'<button type="submit" class="mini">Make default</button></form>'
+        )
+    actions.append(
+        f'<form method="post" action="/connections/toggle-writes" style="display:inline">'
+        f'<input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="conn_id" value="{_attr(cv.id)}">'
+        f'<input type="hidden" name="to" value="{0 if cv.allow_writes else 1}">'
+        f'<button type="submit" class="mini">{"Make read-only" if cv.allow_writes else "Allow writes"}</button></form>'
+    )
+    actions.append(
+        f'<form method="post" action="/connections/toggle-enabled" style="display:inline">'
+        f'<input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="conn_id" value="{_attr(cv.id)}">'
+        f'<input type="hidden" name="to" value="{0 if cv.is_enabled else 1}">'
+        f'<button type="submit" class="mini">{"Disable" if cv.is_enabled else "Enable"}</button></form>'
+    )
+    actions.append(
+        f'<form method="post" action="/connections/remove" style="display:inline" '
+        f'onsubmit="return confirm(\'Remove {_attr(cv.label)}?\')">'
+        f'<input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="conn_id" value="{_attr(cv.id)}">'
+        f'<button type="submit" class="mini danger">Remove</button></form>'
+    )
 
-    with session_scope() as s:
-        conn = s.query(OdooConnection).filter_by(user_id=user.id).one_or_none()
-        conn_view = vault.view(conn) if conn else None
-
-    from .settings import get_settings
-    mcp_url = f"{get_settings().issuer.rstrip('/')}/mcp"
-
-    if conn_view:
-        status = "enabled" if conn_view.is_enabled else "disabled (contact admin)"
-        writes = "ON" if conn_view.allow_writes else "off (read-only)"
-        conn_html = f"""<div class="card">
- <p class="ok">Odoo connected.</p>
- <p><b>URL:</b> <code>{_attr(conn_view.odoo_url)}</code><br>
-    <b>Database:</b> <code>{_attr(conn_view.odoo_db)}</code><br>
-    <b>API key:</b> <code>{conn_view.api_key_masked}</code><br>
+    return f"""<div class="card">
+ <p><b style="font-size:1.05rem">{_attr(cv.label)}</b>{default_badge}</p>
+ <p><b>URL:</b> <code>{_attr(cv.odoo_url)}</code><br>
+    <b>Database:</b> <code>{_attr(cv.odoo_db)}</code><br>
+    <b>API key:</b> <code>{cv.api_key_masked}</code><br>
     <b>Writes:</b> {writes} &nbsp; <b>Status:</b> {status}</p>
- <form method="post" action="/disconnect" onsubmit="return confirm('Remove this Odoo connection?')">
-   <input type="hidden" name="csrf" value="{_csrf(request)}">
-   <button type="submit" style="background:#b91c1c">Disconnect Odoo</button>
- </form>
-</div>
-<div class="card">
- <h3>Use it in your AI client</h3>
- <p class="muted">Add this as a custom MCP connector URL:</p>
- <p><code>{_attr(mcp_url)}</code></p>
- <p class="muted">Your AI client will send you here to log in once, then you can ask it about your Odoo.</p>
+ <div class="actions">{''.join(actions)}</div>
 </div>"""
-    else:
-        conn_html = f"""<div class="card">
- <h3>Connect your Odoo</h3>
+
+
+def _add_form(request: Request, first: bool) -> str:
+    heading = "Connect your Odoo" if first else "Add another Odoo instance"
+    default_note = "" if first else (
+        '<label><input type="checkbox" name="make_default" style="width:auto"> '
+        "Make this the default instance.</label>"
+    )
+    label_ph = "My Odoo" if first else "Production / Staging / Client X"
+    return f"""<div class="card">
+ <h3>{heading}</h3>
  <form method="post" action="/connect">
   <input type="hidden" name="csrf" value="{_csrf(request)}">
+  <label>Name <span class="muted">(how you'll refer to this instance)</span></label>
+  <input name="label" placeholder="{label_ph}" required>
   <label>Odoo URL</label><input name="odoo_url" placeholder="https://mycompany.odoo.com" required>
   <label>Database</label><input name="odoo_db" placeholder="mycompany" required>
   <label>Login <span class="muted">(email/username)</span></label><input name="odoo_login" placeholder="you@company.com">
   <label>API key <span class="muted">(Odoo &rarr; Preferences &rarr; Account Security)</span></label>
   <input name="api_key" type="password" required>
   <label><input type="checkbox" name="allow_writes" style="width:auto"> Allow writes (create/update). Leave off for read-only.</label>
-  <button type="submit">Test &amp; connect</button>
+  {default_note}
+  <button type="submit">Test &amp; add</button>
  </form>
 </div>"""
 
+
+async def dashboard(request: Request):
+    user = _current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=302)
+
+    with session_scope() as s:
+        conns = vault.list_connections(s, user.id)
+        views = [vault.view(c) for c in conns]
+
+    from .settings import get_settings
+    mcp_url = f"{get_settings().issuer.rstrip('/')}/mcp"
+
+    err = request.query_params.get("err", "")
+    err_html = f"<p class='err'>{_attr(err)}</p>" if err else ""
+
+    if views:
+        cards = "".join(_conn_card(request, cv) for cv in views)
+        usage = (
+            '<p class="muted">Ask your AI client to target one by name, e.g. '
+            '"in my <i>Production</i> Odoo, list draft invoices". Omit the name to use the default. '
+            'The tool <code>list_connections</code> shows them all.</p>'
+            if len(views) > 1 else ""
+        )
+        mcp_card = f"""<div class="card">
+ <h3>Use it in your AI client</h3>
+ <p class="muted">Add this as a custom MCP connector URL:</p>
+ <p><code>{_attr(mcp_url)}</code></p>
+ {usage}
+ <p class="muted">Your AI client will send you here to log in once, then you can ask it about your Odoo.</p>
+</div>"""
+        body_mid = cards + _add_form(request, first=False) + mcp_card
+    else:
+        body_mid = _add_form(request, first=True)
+
     body = f"""<h1>Your connector</h1>
 <p class="muted">Signed in as {_attr(user.email)} &middot; <a href="/logout">log out</a></p>
-{conn_html}"""
+{err_html}
+{body_mid}"""
     return HTMLResponse(_page("Dashboard", body))
 
 
@@ -267,11 +334,13 @@ async def connect(request: Request):
     if not _check_csrf(request, form):
         return HTMLResponse(_page("Connect", "<p class='err'>Session expired, try again.</p>"), 400)
 
+    label = (form.get("label") or "My Odoo").strip() or "My Odoo"
     odoo_url = (form.get("odoo_url") or "").strip().rstrip("/")
     odoo_db = (form.get("odoo_db") or "").strip()
     odoo_login = (form.get("odoo_login") or "").strip() or None
     api_key = (form.get("api_key") or "").strip()
     allow_writes = form.get("allow_writes") == "on"
+    make_default = form.get("make_default") == "on"
 
     ok, message = _test_odoo(odoo_url, odoo_db, odoo_login, api_key)
     if not ok:
@@ -281,31 +350,93 @@ async def connect(request: Request):
 
     with session_scope() as s:
         u = s.query(AppUser).filter_by(id=user.id).one()
-        vault.upsert_connection(
-            s, u, odoo_url=odoo_url, odoo_db=odoo_db, api_key=api_key,
-            odoo_login=odoo_login, allow_writes=allow_writes,
-        )
+        try:
+            vault.add_connection(
+                s, u, odoo_url=odoo_url, odoo_db=odoo_db, api_key=api_key,
+                odoo_login=odoo_login, allow_writes=allow_writes,
+                label=label, make_default=make_default,
+            )
+        except vault.DuplicateLabel as exc:
+            return RedirectResponse(f"/dashboard?err={_q(str(exc))}", status_code=302)
         audit.record(s, "odoo.connected", user_id=user.id,
                      client_ip=request.client.host if request.client else None,
-                     detail={"odoo_url": odoo_url, "odoo_db": odoo_db, "allow_writes": allow_writes})
+                     detail={"label": label, "odoo_url": odoo_url, "odoo_db": odoo_db,
+                             "allow_writes": allow_writes})
     return RedirectResponse("/dashboard", status_code=302)
 
 
-async def disconnect(request: Request):
+async def _conn_action(request: Request):
+    """Shared guard for the per-connection POST actions."""
     user = _current_user(request)
     if user is None:
-        return RedirectResponse("/login", status_code=302)
+        return None, RedirectResponse("/login", status_code=302)
     form = await request.form()
     if not _check_csrf(request, form):
-        return HTMLResponse(_page("Disconnect", "<p class='err'>Session expired, try again.</p>"), 400)
-    from .models import OdooConnection
+        return None, HTMLResponse(_page("Action", "<p class='err'>Session expired, try again.</p>"), 400)
+    return (user, form), None
 
+
+async def set_default(request: Request):
+    ctx, resp = await _conn_action(request)
+    if resp is not None:
+        return resp
+    user, form = ctx
     with session_scope() as s:
-        conn = s.query(OdooConnection).filter_by(user_id=user.id).one_or_none()
-        if conn:
-            s.delete(conn)
+        try:
+            vault.set_default(s, user.id, (form.get("conn_id") or "").strip())
+            audit.record(s, "odoo.set_default", user_id=user.id,
+                         client_ip=request.client.host if request.client else None)
+        except vault.NoConnection as exc:
+            return RedirectResponse(f"/dashboard?err={_q(str(exc))}", status_code=302)
+    return RedirectResponse("/dashboard", status_code=302)
+
+
+async def toggle_writes(request: Request):
+    ctx, resp = await _conn_action(request)
+    if resp is not None:
+        return resp
+    user, form = ctx
+    with session_scope() as s:
+        try:
+            vault.set_writes(s, user.id, (form.get("conn_id") or "").strip(),
+                             form.get("to") == "1")
+            audit.record(s, "odoo.toggle_writes", user_id=user.id,
+                         client_ip=request.client.host if request.client else None,
+                         detail={"to": form.get("to")})
+        except vault.NoConnection as exc:
+            return RedirectResponse(f"/dashboard?err={_q(str(exc))}", status_code=302)
+    return RedirectResponse("/dashboard", status_code=302)
+
+
+async def toggle_enabled(request: Request):
+    ctx, resp = await _conn_action(request)
+    if resp is not None:
+        return resp
+    user, form = ctx
+    with session_scope() as s:
+        try:
+            vault.set_enabled(s, user.id, (form.get("conn_id") or "").strip(),
+                              form.get("to") == "1")
+            audit.record(s, "odoo.toggle_enabled", user_id=user.id,
+                         client_ip=request.client.host if request.client else None,
+                         detail={"to": form.get("to")})
+        except vault.NoConnection as exc:
+            return RedirectResponse(f"/dashboard?err={_q(str(exc))}", status_code=302)
+    return RedirectResponse("/dashboard", status_code=302)
+
+
+async def remove_connection(request: Request):
+    ctx, resp = await _conn_action(request)
+    if resp is not None:
+        return resp
+    user, form = ctx
+    with session_scope() as s:
+        try:
+            vault.remove_connection(s, user.id, (form.get("conn_id") or "").strip())
             audit.record(s, "odoo.disconnected", user_id=user.id,
                          client_ip=request.client.host if request.client else None)
+        except vault.NoConnection as exc:
+            return RedirectResponse(f"/dashboard?err={_q(str(exc))}", status_code=302)
     return RedirectResponse("/dashboard", status_code=302)
 
 
@@ -344,3 +475,8 @@ def _attr(s: str) -> str:
     return (
         str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     )
+
+
+def _q(s: str) -> str:
+    """URL-encode a value for a redirect query string."""
+    return quote(str(s), safe="")
