@@ -18,7 +18,16 @@ from authlib.integrations.sqla_oauth2 import (
     OAuth2ClientMixin,
     OAuth2TokenMixin,
 )
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -41,8 +50,9 @@ class AppUser(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
-    connection: Mapped["OdooConnection | None"] = relationship(
-        back_populates="user", uselist=False, cascade="all, delete-orphan"
+    # One account can hold several Odoo instances; exactly one is the default.
+    connections: Mapped[list["OdooConnection"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
     )
 
     # Authlib's save_token helper calls this to tie a token to its owner.
@@ -54,10 +64,15 @@ class OdooConnection(Base):
     """One tenant's Odoo credentials. The API key is stored encrypted."""
 
     __tablename__ = "odoo_connection"
+    # A user may have several instances, but each label is unique within the
+    # account so the AI client can pick one unambiguously by name.
+    __table_args__ = (
+        UniqueConstraint("user_id", "label", name="uq_odoo_connection_user_label"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(
-        ForeignKey("app_user.id", ondelete="CASCADE"), unique=True, index=True
+        ForeignKey("app_user.id", ondelete="CASCADE"), index=True
     )
     label: Mapped[str] = mapped_column(String(120), default="My Odoo")
     odoo_url: Mapped[str] = mapped_column(String(500))
@@ -65,14 +80,17 @@ class OdooConnection(Base):
     odoo_login: Mapped[str | None] = mapped_column(String(320), nullable=True)
     api_key_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
     allow_writes: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Per-tenant off-switch: when false, this tenant's MCP calls are refused.
+    # The default instance used when a tool call does not name one. Exactly one
+    # of a user's connections has this set (enforced in the vault helpers).
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Per-connection off-switch: when false, this instance's MCP calls are refused.
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )
 
-    user: Mapped[AppUser] = relationship(back_populates="connection")
+    user: Mapped[AppUser] = relationship(back_populates="connections")
 
 
 class OAuth2Client(Base, OAuth2ClientMixin):

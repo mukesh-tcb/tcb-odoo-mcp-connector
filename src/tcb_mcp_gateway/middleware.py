@@ -16,9 +16,8 @@ returned.
 """
 
 import json
-import time
 
-from tcb_odoo_mcp.credentials import use_connection
+from tcb_odoo_mcp.credentials import use_tenant
 
 from . import audit, vault
 from .db import session_scope
@@ -54,7 +53,7 @@ class TenantMiddleware:
 
             user_id = tok.user_id
             try:
-                conn = vault.odoo_conn_for_user(s, user_id)
+                tenant = vault.tenant_for_user(s, user_id)
             except vault.NoConnection:
                 audit.record(s, "mcp.no_connection", user_id=user_id, client_ip=client_ip)
                 return await self._json(send, 403, {
@@ -78,8 +77,9 @@ class TenantMiddleware:
             audit.record(s, "mcp.request", user_id=user_id, client_ip=client_ip,
                          detail={"path": scope.get("path")})
 
-        # conn carries the decrypted key only for this request's lifetime
-        with use_connection(conn):
+        # tenant carries the decrypted keys only for this request's lifetime;
+        # the tool call selects which instance (or uses the account default).
+        with use_tenant(tenant):
             await self.app(scope, receive, send)
 
     async def _json(self, send, status: int, payload: dict, extra_headers=None):

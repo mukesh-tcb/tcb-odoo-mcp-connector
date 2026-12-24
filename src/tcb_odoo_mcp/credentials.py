@@ -31,6 +31,12 @@ class OdooConn:
     api_key: str | None = None
     # writes are off by default so a misused tool cannot change data
     allow_writes: bool = False
+    # Human label the user gave this instance ("Production", "Staging", ...).
+    # Used to pick between several Odoos on one account; None in stdio mode.
+    label: str | None = None
+    # Whether this is the account's default instance (used when a tool call does
+    # not name one). Exactly one of a user's connections is the default.
+    is_default: bool = False
 
     def validate(self) -> None:
         missing = []
@@ -146,3 +152,118 @@ def get_odoo() -> OdooClient:
 def writes_allowed() -> bool:
     """Whether writes are enabled for the current request's connection."""
     return current_conn().allow_writes
+
+
+# ---------------------------------------------------------------------------
+# Multi-connection (one account, several Odoo instances)
+#
+# A hosted gateway may give one authenticated user several Odoo connections.
+# The user's AI client picks which one a tool call hits by passing a
+# ``connection`` label; when it omits one, the account's default is used.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Tenant:
+    """The set of Odoo connections available to one authenticated user."""
+
+    # label (lower-cased) -> OdooConn
+    connections: dict[str, OdooConn]
+    default_label: str | None = None
+
+    def resolve(self, selector: str | None) -> OdooConn:
+        """Pick a connection by label (case-insensitive), or the default."""
+        if not self.connections:
+            raise RuntimeError("This account has no enabled Odoo connection.")
+        if selector is None or not str(selector).strip():
+            key = (self.default_label or "").lower()
+            conn = self.connections.get(key)
+            if conn is None:
+                # no explicit default marked: fall back to the only / first one
+                conn = next(iter(self.connections.values()))
+            return conn
+        key = str(selector).strip().lower()
+        conn = self.connections.get(key)
+        if conn is not None:
+            return conn
+        available = ", ".join(sorted(c.label or "?" for c in self.connections.values()))
+        raise ValueError(
+            f"Unknown Odoo connection '{selector}'. Available: {available}. "
+            "Call list_connections to see them, or omit it to use the default."
+        )
+
+
+_tenant: contextvars.ContextVar["Tenant | None"] = contextvars.ContextVar(
+    "tcb_odoo_tenant", default=None
+)
+
+
+class use_tenant:
+    """Bind the current request to an authenticated user's set of connections.
+
+    On enter the active connection is set to the user's default, so a tool that
+    does not name one still works; ``select_connection`` then overrides it for
+    the rest of that tool call.
+    """
+
+    def __init__(self, tenant: Tenant):
+        self._tenant = tenant
+        self._tenant_token = None
+        self._conn_token = None
+        self._client_token = None
+
+    def __enter__(self) -> Tenant:
+        self._tenant_token = _tenant.set(self._tenant)
+        default = self._tenant.resolve(None)
+        self._conn_token = _current_conn.set(default)
+        self._client_token = _current_client.set(None)
+        return self._tenant
+
+    def __exit__(self, *exc) -> None:
+        _current_client.reset(self._client_token)
+        _current_conn.reset(self._conn_token)
+        _tenant.reset(self._tenant_token)
+
+
+def select_connection(selector: str | None = None) -> OdooConn:
+    """Make the named connection active for the rest of this tool call.
+
+    In hosted multi-connection mode the tool passes its ``connection`` argument
+    here first; everything after it (get_odoo(), writes_allowed()) then talks to
+    the chosen Odoo. In single-tenant / stdio mode there is no tenant registry,
+    so the selector is ignored and the one configured connection is used.
+    """
+    tenant = _tenant.get()
+    if tenant is None:
+        # stdio / single-tenant: one connection, selector is a no-op.
+        return current_conn()
+    conn = tenant.resolve(selector)
+    # override the active connection for this request; use_tenant() restores it.
+    _current_conn.set(conn)
+    _current_client.set(None)
+    return conn
+
+
+def available_connections() -> list[dict]:
+    """Non-secret list of the connections the current account can use."""
+    tenant = _tenant.get()
+    if tenant is None:
+        conn = current_conn()
+        return [{
+            "label": conn.label or "default",
+            "odoo_url": conn.url,
+            "odoo_db": conn.db,
+            "allow_writes": conn.allow_writes,
+            "is_default": True,
+        }]
+    out = []
+    for conn in tenant.connections.values():
+        out.append({
+            "label": conn.label,
+            "odoo_url": conn.url,
+            "odoo_db": conn.db,
+            "allow_writes": conn.allow_writes,
+            "is_default": conn.is_default,
+        })
+    out.sort(key=lambda c: (not c["is_default"], (c["label"] or "").lower()))
+    return out
