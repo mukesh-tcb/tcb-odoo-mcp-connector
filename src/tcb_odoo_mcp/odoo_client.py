@@ -58,3 +58,11 @@ class OdooClient:
 
     def version(self):
         return self._call("common", "version", [])
+
+    def list_databases(self):
+        """List the databases on this Odoo server (needs list_db enabled there).
+
+        Needs no authentication. Raises RuntimeError if the server has database
+        listing turned off (list_db = False), which is common in production.
+        """
+        return self._call("db", "list", [])
