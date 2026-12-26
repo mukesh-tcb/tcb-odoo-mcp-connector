@@ -88,10 +88,17 @@ _DB_SCRIPT = (
     "body.append('odoo_url', url);"
     "fetch('/odoo/databases',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()})"
     ".then(function(r){return r.json();}).then(function(d){"
-    "var dl=form.querySelector('datalist'); dl.innerHTML='';"
+    "var box=form.querySelector('.dbchips'); box.innerHTML='';"
+    "var fld=form.querySelector('[name=odoo_db]');"
     "if(d.databases && d.databases.length){"
-    "d.databases.forEach(function(n){var o=document.createElement('option');o.value=n;dl.appendChild(o);});"
-    "st.textContent='Found '+d.databases.length+' database(s). Click the Database box and pick one.';"
+    "d.databases.forEach(function(n){"
+    "var b=document.createElement('button');b.type='button';b.className='mini dbchip';b.textContent=n;"
+    "b.onclick=function(){fld.value=n;"
+    "Array.prototype.forEach.call(box.children,function(c){c.classList.remove('sel');});b.classList.add('sel');};"
+    "box.appendChild(b);});"
+    "if(d.databases.length===1){fld.value=d.databases[0];box.firstChild.classList.add('sel');"
+    "st.textContent='Found 1 database and filled it in below. Change it if needed.';}"
+    "else{st.textContent='Found '+d.databases.length+' databases. Click one to use it.';}"
     "}else{st.textContent=d.error||'No databases listed. Type the name manually.';}"
     "}).catch(function(){st.textContent='Could not reach the server. Type the database name manually.';});"
     "}"
@@ -130,6 +137,8 @@ def _page(title: str, body: str) -> str:
  .actions form{{margin:0}}
  button.mini{{margin:0;padding:.3rem .6rem;font-size:.8rem;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe}}
  button.mini.danger{{background:#fef2f2;color:#991b1b;border-color:#fecaca}}
+ .dbchips{{display:flex;flex-wrap:wrap;gap:.4rem;margin:.3rem 0}}
+ button.dbchip{{margin:0}} button.dbchip.sel{{background:#4f46e5;color:#fff;border-color:#4f46e5}}
 </style></head><body>{body}{_PW_SCRIPT}{_DB_SCRIPT}</body></html>"""
 
 
@@ -304,9 +313,9 @@ def _add_form(request: Request, first: bool) -> str:
   <label>Odoo URL</label><input name="odoo_url" placeholder="https://mycompany.odoo.com" required>
   <button type="button" class="mini" onclick="tgFetchDbs(this)" style="margin-top:.4rem">Fetch databases</button>
   <div class="dbstatus muted" style="margin-top:.3rem"></div>
+  <div class="dbchips"></div>
   <label>Database</label>
-  <input name="odoo_db" placeholder="mycompany" list="tcb-dblist" required>
-  <datalist id="tcb-dblist"></datalist>
+  <input name="odoo_db" placeholder="mycompany" required>
   <label>Login <span class="muted">(email/username)</span></label><input name="odoo_login" placeholder="you@company.com">
   <label>API key <span class="muted">(Odoo &rarr; Preferences &rarr; Account Security)</span></label>
   <input name="api_key" type="password" required>
