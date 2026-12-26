@@ -15,11 +15,13 @@ Security notes:
   returned in full.
 """
 
+import ipaddress
 import secrets
-from urllib.parse import quote
+import socket
+from urllib.parse import quote, urlparse
 
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from tcb_odoo_mcp.odoo_client import OdooClient
 
@@ -71,6 +73,32 @@ _PW_SCRIPT = (
 )
 
 
+# Client-side: ask the server for the databases on the entered Odoo URL and
+# offer them as suggestions on the Database field. Manual typing still works.
+_DB_SCRIPT = (
+    "<script>"
+    "function tgFetchDbs(btn){"
+    "var form=btn.closest('form');"
+    "var url=(form.querySelector('[name=odoo_url]').value||'').trim();"
+    "var st=form.querySelector('.dbstatus');"
+    "if(!url){st.textContent='Enter the Odoo URL first.';return;}"
+    "st.textContent='Checking the server...';"
+    "var body=new URLSearchParams();"
+    "body.append('csrf', form.querySelector('[name=csrf]').value);"
+    "body.append('odoo_url', url);"
+    "fetch('/odoo/databases',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()})"
+    ".then(function(r){return r.json();}).then(function(d){"
+    "var dl=form.querySelector('datalist'); dl.innerHTML='';"
+    "if(d.databases && d.databases.length){"
+    "d.databases.forEach(function(n){var o=document.createElement('option');o.value=n;dl.appendChild(o);});"
+    "st.textContent='Found '+d.databases.length+' database(s). Click the Database box and pick one.';"
+    "}else{st.textContent=d.error||'No databases listed. Type the name manually.';}"
+    "}).catch(function(){st.textContent='Could not reach the server. Type the database name manually.';});"
+    "}"
+    "</script>"
+)
+
+
 def _password_input(extra_attrs: str = "") -> str:
     """A password field with a show/hide eye button."""
     extra = (" " + extra_attrs) if extra_attrs else ""
@@ -102,7 +130,7 @@ def _page(title: str, body: str) -> str:
  .actions form{{margin:0}}
  button.mini{{margin:0;padding:.3rem .6rem;font-size:.8rem;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe}}
  button.mini.danger{{background:#fef2f2;color:#991b1b;border-color:#fecaca}}
-</style></head><body>{body}{_PW_SCRIPT}</body></html>"""
+</style></head><body>{body}{_PW_SCRIPT}{_DB_SCRIPT}</body></html>"""
 
 
 def _current_user(request: Request):
@@ -274,7 +302,11 @@ def _add_form(request: Request, first: bool) -> str:
   <label>Name <span class="muted">(how you'll refer to this instance)</span></label>
   <input name="label" placeholder="{label_ph}" required>
   <label>Odoo URL</label><input name="odoo_url" placeholder="https://mycompany.odoo.com" required>
-  <label>Database</label><input name="odoo_db" placeholder="mycompany" required>
+  <button type="button" class="mini" onclick="tgFetchDbs(this)" style="margin-top:.4rem">Fetch databases</button>
+  <div class="dbstatus muted" style="margin-top:.3rem"></div>
+  <label>Database</label>
+  <input name="odoo_db" placeholder="mycompany" list="tcb-dblist" required>
+  <datalist id="tcb-dblist"></datalist>
   <label>Login <span class="muted">(email/username)</span></label><input name="odoo_login" placeholder="you@company.com">
   <label>API key <span class="muted">(Odoo &rarr; Preferences &rarr; Account Security)</span></label>
   <input name="api_key" type="password" required>
@@ -365,6 +397,38 @@ async def connect(request: Request):
     return RedirectResponse("/dashboard", status_code=302)
 
 
+async def list_databases(request: Request):
+    """Return the databases on a user-supplied Odoo server, for the connect form.
+
+    Logged-in + CSRF only, and the URL is SSRF-guarded. Many production Odoo
+    servers disable database listing; then we return an empty list and the user
+    types the name by hand.
+    """
+    user = _current_user(request)
+    if user is None:
+        return JSONResponse({"error": "Not signed in."}, status_code=401)
+    form = await request.form()
+    if not _check_csrf(request, form):
+        return JSONResponse({"error": "Session expired, reload the page."}, status_code=400)
+
+    url = (form.get("odoo_url") or "").strip().rstrip("/")
+    ok, why = _outbound_url_ok(url)
+    if not ok:
+        return JSONResponse({"error": why}, status_code=200)
+    try:
+        dbs = OdooClient(url, "", None, None, None).list_databases()
+        if not isinstance(dbs, list):
+            dbs = []
+        # keep it a plain list of strings
+        dbs = [str(d) for d in dbs]
+        return JSONResponse({"databases": dbs})
+    except Exception:  # noqa: BLE001 - list_db is often disabled; that is fine
+        return JSONResponse({
+            "databases": [],
+            "error": "This server does not list its databases. Type the database name.",
+        })
+
+
 async def _conn_action(request: Request):
     """Shared guard for the per-connection POST actions."""
     user = _current_user(request)
@@ -442,10 +506,43 @@ async def remove_connection(request: Request):
 
 # ---------- internals ----------
 
+def _outbound_url_ok(url: str) -> tuple[bool, str]:
+    """Guard the outbound request to a user-supplied Odoo URL (anti-SSRF).
+
+    Only http/https, and the host must not resolve to a loopback, private,
+    link-local, reserved or otherwise internal address (so the gateway cannot
+    be used to reach internal services or the cloud metadata endpoint).
+    """
+    try:
+        u = urlparse(url)
+    except Exception:
+        return False, "Invalid URL."
+    if u.scheme not in ("http", "https"):
+        return False, "Odoo URL must start with http:// or https://"
+    host = u.hostname
+    if not host:
+        return False, "The URL has no host."
+    port = u.port or (443 if u.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except Exception:
+        return False, "Could not resolve that host."
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            return False, "That URL points to an internal address and is not allowed."
+    return True, ""
+
+
 def _test_odoo(url: str, db: str, login: str | None, api_key: str) -> tuple[bool, str]:
     """Make one authenticated call to confirm the credentials before storing."""
-    if not (url.startswith("http://") or url.startswith("https://")):
-        return False, "Odoo URL must start with http:// or https://"
+    ok, why = _outbound_url_ok(url)
+    if not ok:
+        return False, why
     try:
         client = OdooClient(url, db, login, None, api_key)
         # forces authentication + a real read

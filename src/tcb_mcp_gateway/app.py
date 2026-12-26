@@ -66,6 +66,7 @@ def create_app() -> Starlette:
         Route("/logout", ob.logout, methods=["GET", "POST"]),
         Route("/dashboard", ob.dashboard),
         Route("/connect", ob.connect, methods=["POST"]),
+        Route("/odoo/databases", ob.list_databases, methods=["POST"]),
         Route("/connections/set-default", ob.set_default, methods=["POST"]),
         Route("/connections/toggle-writes", ob.toggle_writes, methods=["POST"]),
         Route("/connections/toggle-enabled", ob.toggle_enabled, methods=["POST"]),
